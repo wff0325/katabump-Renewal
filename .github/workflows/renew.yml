@@ -1,63 +1,59 @@
-name: Auto Renew KataBump
-
+name: Auto-renew-katabump
 on:
   workflow_dispatch:
   #schedule:
-    # 到期前1天才能续期, 续期周期4天 -> 每3天跑一次, 窗口开启即可续上
-    # cron 为 UTC 时间，北京时间 = UTC+8
-    #- cron: '0 9 */3 * *'
-
-# 防止同一时间运行多个任务导致 push 冲突
-concurrency:
-  group: renew-katabump-group
-  cancel-in-progress: false
-
-permissions:
-  contents: write
-  actions: write
+    #- cron: '30 22 */3 * *' # 每隔3天11:30点(UTC 3:30) 运行
 
 jobs:
-  renew-katabump:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
+  Renew-katabump:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          persist-credentials: true
+      - uses: actions/checkout@v6
 
       - name: ⚙ 设置 Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
+          python-version: '3.12'
 
-      - name: 🛠️ 安装系统依赖和python依赖
+      - name: 🛠️ 安装 Python 依赖
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb
-          pip install patchright requests 'requests[socks]'
-          python -m patchright install --with-deps chrome
+          pip install seleniumbase requests pyautogui
+          seleniumbase install chromedriver
 
-      - name: ⚙ 设置sing-box代理
+      - name: ⚙ 设置代理 (sing-box)
         continue-on-error: true
+        shell: pwsh
         env:
           NODE_LINK: ${{ secrets.NODE_LINK }}
         run: |
-          bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
-
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./setup_proxy.ps1
+          
       - name: 🚀 运行续期脚本
         env:
           KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
           KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
-          SERVER_URL: ${{ secrets.SERVER_URL }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python -u app.py
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          python app.py
 
-      # 更新时间到time.txt,避免6个月未更新导致工作流暂停
-      - name: 🕒 更新时间
+      - name: 🧽 清理进程和临时文件
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process sing-box,chromedriver,chrome -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Remove-Item -Force -ErrorAction SilentlyContinue sing-box.exe, sing-box-config.json, sing-box.log, sing-box.err, *.zip
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue sing-box-*-windows-amd64
+
+      - name: 🕒 更新运行时间
+        shell: bash
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -67,13 +63,16 @@ jobs:
             echo "No need to commit"
           else
             git commit -m "⏱️ Auto Update by Github Actions $(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')"
-            for i in {1..2..3}; do
-              git pull --rebase origin main && git push origin main && break || sleep 2
-            done
+            git fetch origin main
+            git rebase -X theirs origin/main || {
+              git rebase --abort
+              git merge -X theirs origin/main -m "merge remote"
+            }
+            git push origin HEAD:main
           fi
 
       - name: 🧹 清理旧的工作流运行记录
-        if: always()
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
